@@ -3,8 +3,8 @@
 //! Whisper was trained on a huge pile of Russian subtitle boilerplate, so on
 //! silence or near-silence it emits phantom captions — overwhelmingly
 //! "Продолжение следует..." — either as the entire "transcript" (mic opened,
-//! nothing said) or tacked onto the end of a real dictation as its own
-//! sentence. Neither the LLM edit (told to keep every word verbatim) nor
+//! nothing said), tacked onto the end of a real dictation, or dropped between two
+//! sentences where the speaker paused. Neither the LLM edit (told to keep every word verbatim) nor
 //! `vocab::apply` removes them, so we cut them here, on the raw text, before
 //! either pass runs.
 
@@ -15,29 +15,56 @@ const PHANTOMS: &[&str] = &[
     "продолжение следует",
 ];
 
-/// Trailing separators a phantom drags along (ellipsis, dots, whitespace).
+/// Separators a phantom drags along (ellipsis, dots, whitespace).
 const TAIL: &[char] = &['.', '…', ' ', '\t', '\n', '\r'];
 
-/// Remove a trailing phantom phrase, or return "" if the text is nothing but
-/// one. Returns the text unchanged when no phantom is present.
+/// Remove every phantom phrase. Returns "" if the text is nothing but one, and
+/// the text unchanged when there is none.
+///
+/// At the end of the text the bare words are enough. In the middle (a pause
+/// between two sentences) only the phrase with its ellipsis goes: Whisper always
+/// writes the phantom that way, and a person may well say the words themselves.
 pub fn strip(text: &str) -> String {
-    let cleaned = text.trim_end_matches(TAIL);
-    let probe = cleaned.to_lowercase();
-    for p in PHANTOMS {
-        if probe == *p {
-            return String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let mut out = String::new();
+    let mut found = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let Some(end) = phantom_end(&lower, i) else {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        };
+        found = true;
+        // Trim only whitespace: the real sentence's own period must survive.
+        out.truncate(out.trim_end().len());
+        if !out.is_empty() && end < chars.len() {
+            out.push(' ');
         }
-        if probe.ends_with(p) {
-            // Cyrillic upper/lower are 1:1 per char, so the phantom occupies the
-            // same char count in the original-case `cleaned` — drop exactly that
-            // many chars. Trim only whitespace afterwards: the real sentence's
-            // own period (". Продолжение...") must survive.
-            let keep = cleaned.chars().count() - p.chars().count();
-            let head: String = cleaned.chars().take(keep).collect();
-            return head.trim_end().to_string();
+        i = end;
+    }
+    if found { out } else { text.to_string() }
+}
+
+/// Where the text goes on if a phantom starts at `i`: past its dots and spaces.
+fn phantom_end(lower: &[char], i: usize) -> Option<usize> {
+    if i > 0 && lower[i - 1].is_alphanumeric() {
+        return None;
+    }
+    for p in PHANTOMS {
+        let phrase: Vec<char> = p.chars().collect();
+        if !lower[i..].starts_with(&phrase) {
+            continue;
+        }
+        let rest = &lower[i + phrase.len()..];
+        let tail = rest.iter().take_while(|c| TAIL.contains(c)).count();
+        let ellipsis = rest.starts_with(&['…']) || rest.starts_with(&['.', '.']);
+        if tail == rest.len() || ellipsis {
+            return Some(i + phrase.len() + tail);
         }
     }
-    text.to_string()
+    None
 }
 
 #[cfg(test)]
@@ -61,6 +88,24 @@ mod tests {
             strip("глянь что там с ribbit Продолжение следует..."),
             "глянь что там с ribbit"
         );
+    }
+
+    #[test]
+    fn phantom_in_a_pause_between_sentences() {
+        assert_eq!(
+            strip(" чтобы начать туда писать.  Продолжение следует...  И буду писать."),
+            " чтобы начать туда писать. И буду писать."
+        );
+        assert_eq!(strip("не хватает  Продолжение следует…  отзеркаливания"), "не хватает отзеркаливания");
+        assert_eq!(strip("Продолжение следует... Поехали. Продолжение следует... Дальше."), "Поехали. Дальше.");
+    }
+
+    #[test]
+    fn spoken_words_stay() {
+        let said = "Вот это все продолжение следует. Этого писать не надо.";
+        assert_eq!(strip(said), said);
+        let other = "Не хватает продолжения следующего урока...";
+        assert_eq!(strip(other), other);
     }
 
     #[test]
