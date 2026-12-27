@@ -176,6 +176,13 @@ pub fn transcribe_audio_blocking(
         let mut form = reqwest::blocking::multipart::Form::new()
             .part("file", file_part)
             .text("model", model.to_string());
+        // Word times let us check an ending like "Спасибо." against the sound.
+        // Only Whisper models know this format.
+        if model.contains("whisper") {
+            form = form
+                .text("response_format", "verbose_json")
+                .text("timestamp_granularities[]", "word");
+        }
         if !languages.is_empty() {
             form = form.text("language", languages[0].clone());
             if languages.len() > 1 {
@@ -223,7 +230,18 @@ pub fn transcribe_audio_blocking(
 
     let result = crate::fallback::read_json(response)?;
 
-    Ok(result["text"].as_str().unwrap_or("").to_string())
+    let text = result["text"].as_str().unwrap_or("");
+    let words: Vec<(String, f32, f32)> = result["words"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| Some((w["word"].as_str()?.to_string(), w["start"].as_f64()? as f32, w["end"].as_f64()? as f32)))
+        .collect();
+    let spoken = crate::hallucinations::strip_unspoken_thanks(text, &words, &samples, sample_rate);
+    if spoken != text {
+        crate::debug_log::log(&format!("unspoken ending cut: {:?} -> {:?}", text, spoken));
+    }
+    Ok(spoken)
 }
 
 #[cfg(test)]
