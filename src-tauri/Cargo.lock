@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "ribbit"
-version = "0.7.122"
+version = "0.7.123"
 dependencies = [
  "block",
  "chrono",
